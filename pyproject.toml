@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lstm-tui-platform"
+version = "0.1.0"
+description = "A no-code Textual TUI platform for LSTM time-series training, evaluation, tuning, and inference."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+authors = [{ name = "LSTM TUI Platform" }]
+license = { text = "MIT" }
+dependencies = [
+  "numpy>=1.26",
+  "pandas>=2.2",
+  "pyarrow>=15",
+  "openpyxl>=3.1",
+  "scikit-learn>=1.4",
+  "torch>=2.3",
+  "textual>=0.86",
+  "rich>=13.7",
+  "pydantic>=2.7",
+  "PyYAML>=6.0",
+  "optuna>=3.6",
+  "plotext>=5.2",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.2",
+  "pytest-cov>=5.0",
+  "ruff>=0.5",
+  "mypy>=1.10",
+]
+
+[project.scripts]
+lstm-tui = "lstm_tui.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = false
+warn_unused_ignores = true
+warn_redundant_casts = true
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
