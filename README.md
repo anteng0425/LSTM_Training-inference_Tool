@@ -109,7 +109,7 @@ pytest -q
    載入 manifest，對新資料進行 schema compatibility check 後輸出推論結果。
 
 9. **Tuning Lab**  
-   使用 Optuna 執行自訂調參 loop，可設定 trial 數、hidden sizes、batch sizes、learning rate 範圍、layers 範圍與 dropout 範圍。
+   使用 Optuna 執行自訂調參 loop，可設定 trial 數、hidden sizes、batch sizes、learning rate 範圍；非 Vanilla 模型可再搜尋 layers 與 dropout。
 
 10. **Experiment Library**  
     掃描 `runs/` 中的 manifest，查看過去實驗與 metrics。
@@ -188,10 +188,12 @@ Load Data File
 - `Data file path`：要載入的資料檔案路徑。支援 CSV、XLSX、Parquet。第一次驗收請用預設範例；換成自己的資料時，可以填絕對路徑，例如 `C:\Users\you\data\sales.csv`。
 - `Load Data File`：只做資料讀取與欄位檢查，不會開始訓練，也不會修改原始資料。
 - `Column profile`：載入後的欄位摘要。`dtype` 是欄位型別，`missing` 是缺失值數量，`unique` 是不同值數量，`numeric` 代表是否可直接當數值模型欄位。
+- `Data preview`：顯示載入檔案前幾列原始資料，方便你確認欄位內容、日期格式、數值欄位和 target 長什麼樣子。這裡顯示的是前處理前的資料；目前 TUI 會載入前 500 筆供瀏覽，資料較多時可在表格內上下左右捲動。
 
 預期結果：
 
 - 下方表格出現欄位 profile。
+- 右側表格出現資料 preview。
 - 狀態區顯示類似 `Loaded 80 rows x 5 columns.`
 - 你會看到欄位：`timestamp`、`signal`、`trend`、`seasonal`、`target`。
 
@@ -209,7 +211,7 @@ C:\Users\you\Documents\my_series.csv
 data\my_series.csv
 ```
 
-改完後按 `Load Data File`，下方 `Column profile` 會立刻顯示你自己的欄位。下一步的 Schema Designer 必須使用這裡看到的實際欄位名稱。
+改完後按 `Load Data File`，下方 `Column profile` 和 `Data preview` 會立刻顯示你自己的欄位與前幾列資料。下一步的 Schema Designer 會自動同步這個資料路徑，並依照欄位名稱做基本推斷；你仍然可以手動調整 time、feature、target。
 
 ### 2. Schema Designer：設定欄位
 
@@ -335,10 +337,10 @@ Run name: lstm_run
 
 設定項目說明：
 
-- `Model kind`：模型架構。`Vanilla LSTM` 適合第一次跑通；`Stacked LSTM` 使用多層 LSTM；`Bidirectional LSTM` 會雙向讀序列，較適合離線建模；`Seq2Seq LSTM` 偏向多步預測。
+- `Model kind`：模型架構。`Vanilla LSTM` 是單層單向模型，適合第一次跑通；`Stacked LSTM` 使用多層 LSTM；`Bidirectional LSTM` 會雙向讀序列，較適合離線建模；`Seq2Seq LSTM` 使用 encoder/decoder 結構，偏向多步預測。
 - `Hidden size`：LSTM 隱藏狀態維度。越大容量越高、也越慢，資料少時太大可能過擬合。
-- `Layers`：LSTM 層數。先從 `1` 開始；若資料量足夠且訊號複雜，再嘗試 `2` 或 `3`。
-- `Dropout`：正則化比例。單層模型可用 `0.0`；多層模型可嘗試 `0.1` 到 `0.3`。
+- `Layers`：LSTM 層數。`Vanilla LSTM` 固定為單層；若要調整層數，請選 `Stacked LSTM`、`Bidirectional LSTM` 或 `Seq2Seq LSTM`。
+- `Dropout`：正則化比例。單層模型會自動視為 `0.0`；多層模型可嘗試 `0.1` 到 `0.3`。
 - `Epochs`：訓練輪數。驗收功能用 `2`；正式實驗可提高到 20、50 或更多，並觀察 validation loss。
 - `Batch size`：每次更新模型使用多少個 window。較小省記憶體但較慢；較大較穩但可能吃更多 RAM/VRAM。
 - `Learning rate`：學習率。`0.001` 是 Adam 常見起點；loss 震盪可降低，學太慢可稍微提高。
@@ -505,8 +507,8 @@ Trial epoch cap: 12
 - `Number of trials`：Optuna 要嘗試多少組參數。越多越可能找到好參數，但時間也越久。
 - `Hidden sizes`：允許搜尋的 hidden size 候選值，例如 `32,64,96,128`。
 - `Batch sizes`：允許搜尋的 batch size 候選值。
-- `Minimum layers` / `Maximum layers`：LSTM 層數搜尋範圍。
-- `Maximum dropout`：dropout 搜尋上限。實際 trial 會在允許範圍中取值。
+- `Minimum layers` / `Maximum layers`：LSTM 層數搜尋範圍。`Vanilla LSTM` 固定單層，因此不會使用這兩個搜尋參數。
+- `Maximum dropout`：dropout 搜尋上限。單層模型會自動使用 `0.0`；非單層 trial 會在允許範圍中取值。
 - `Minimum learning rate` / `Maximum learning rate`：learning rate 搜尋範圍。
 - `Trial epoch cap`：每個 trial 最多跑幾個 epoch。先用較小值快速找方向，再用最佳參數做完整訓練。
 
@@ -526,9 +528,10 @@ Run Optuna Tuning
 
 | 欄位或區塊 | 是什麼 | 什麼時候要改 | 改了會怎樣 |
 | --- | --- | --- | --- |
-| `Data file path` | 要載入的平台資料檔路徑。 | 換成自己的 CSV、XLSX、Parquet 時要改。 | 平台會讀取新檔案，Column profile 會改成新資料的欄位摘要。 |
+| `Data file path` | 要載入的平台資料檔路徑。 | 換成自己的 CSV、XLSX、Parquet 時要改。 | 平台會讀取新檔案，Column profile 和 Data preview 會改成新資料內容。 |
 | `Load Data File` | 讀取資料並建立欄位摘要的按鈕。 | 每次改資料路徑後都要按。 | 只檢查資料，不會訓練模型，也不會覆寫原始檔。 |
 | `Column profile` | 每個欄位的型別、缺失值、unique 數量、是否數值欄。 | 讀完資料後用來判斷 feature/target 怎麼選。 | 如果某欄 `numeric = no`，通常不能直接當 LSTM 數值輸入。 |
+| `Data preview` | 原始資料前 500 筆預覽，可在表格內捲動。 | 想確認欄位內容、格式、target 是否合理時看這裡。 | 幫助你判斷 Schema Designer 裡要選哪些欄位；這不是完整資料清單，完整資料仍由平台讀入供後續訓練使用。 |
 
 自己的資料路徑可以是絕對路徑，也可以是專案根目錄下的相對路徑。建議正式資料不要放進 Git；可以放在被 `.gitignore` 排除的 `data/` 目錄。
 
@@ -571,7 +574,7 @@ Scaler 建議：
 
 | 欄位 | 是什麼 | 什麼時候要改 | 改了會怎樣 |
 | --- | --- | --- | --- |
-| `Mode` | 驗證切分方式。 | 第一次用 `Holdout`；需要更接近上線回測時用 `Rolling`。 | Rolling 較完整但更慢。 |
+| `Mode` | 驗證切分方式。 | 第一次用 `Holdout`；需要檢查 walk-forward 視窗時用 `Rolling`。 | 目前訓練採最後一個 rolling window，`splits.json` 會保留全部視窗描述。 |
 | `Train ratio` | 訓練集比例。 | 資料很多可增加 test；資料少可能需要提高 train。 | train 太少學不好，train 太多會讓 val/test 不穩。 |
 | `Validation ratio` | 驗證集比例。 | 調參、early stopping、選 checkpoint 都靠它。 | 太小會讓模型選擇不穩。 |
 | `Test ratio` | 最終測試集比例。 | 想更嚴格驗收泛化能力時可提高。 | test 越大，train 可用資料越少。 |
@@ -585,8 +588,8 @@ Scaler 建議：
 | --- | --- | --- | --- |
 | `Model kind` | LSTM 架構。 | 想比較不同模型能力時改。 | 架構越複雜不一定越好，資料少時可能更差。 |
 | `Hidden size` | LSTM 隱藏維度。 | 模型學不動可提高；過擬合或太慢可降低。 | 越大容量越高、越慢、越容易過擬合。 |
-| `Layers` | LSTM 層數。 | 訊號複雜且資料量足夠時可提高。 | 多層通常更慢，也更需要 dropout。 |
-| `Dropout` | 正則化比例。 | validation loss 比 train loss 差很多時可提高。 | 太高會欠擬合；單層 LSTM 通常不需要。 |
+| `Layers` | LSTM 層數。 | 非 Vanilla 模型且資料量足夠時可提高。 | `Vanilla LSTM` 固定單層；多層通常更慢，也更需要 dropout。 |
+| `Dropout` | 正則化比例。 | validation loss 比 train loss 差很多時可提高。 | 單層模型會自動使用 `0.0`；太高會欠擬合。 |
 | `Epochs` | 訓練輪數。 | 驗收用 2；正式訓練看 val loss 再增加。 | 太少學不夠，太多可能過擬合。 |
 | `Batch size` | 每次更新的樣本數。 | 記憶體不足時降低；訓練很慢時可嘗試提高。 | 大 batch 較穩但吃記憶體，小 batch 較吵但省資源。 |
 | `Learning rate` | optimizer 更新步伐。 | loss 震盪時降低；學很慢時可稍微提高。 | 太大不收斂，太小訓練很慢。 |
@@ -594,10 +597,10 @@ Scaler 建議：
 
 模型選擇建議：
 
-- `Vanilla LSTM`：第一個正式 baseline。
+- `Vanilla LSTM`：第一個正式 baseline，後端固定建成單層單向 LSTM。
 - `Stacked LSTM`：資料量足夠、單層表現不足時再試。
 - `Bidirectional LSTM`：離線分析可試；若是嚴格即時預測，要小心資料語意。
-- `Seq2Seq LSTM`：需要多步預測時再試。
+- `Seq2Seq LSTM`：需要多步預測時再試，後端會建成 encoder/decoder LSTM。
 
 ### Training Monitor 設定與輸出
 
@@ -641,8 +644,8 @@ Scaler 建議：
 | `Number of trials` | Optuna 嘗試幾組參數。 | 快速測試用 3；正式搜尋可提高。 | 越多越久，但更可能找到好組合。 |
 | `Hidden sizes` | hidden size 候選值。 | 想控制模型容量搜尋範圍時改。 | 候選越多搜尋空間越大。 |
 | `Batch sizes` | batch size 候選值。 | 想比較速度、穩定性、記憶體用量時改。 | 太大的值可能記憶體不足。 |
-| `Minimum/Maximum layers` | LSTM 層數範圍。 | 想讓 Optuna 搜尋深度時改。 | 範圍越大，trial 差異越大。 |
-| `Maximum dropout` | dropout 上限。 | 過擬合時可提高搜尋上限。 | 太高可能讓所有 trial 欠擬合。 |
+| `Minimum/Maximum layers` | LSTM 層數範圍。 | 非 Vanilla 模型想讓 Optuna 搜尋深度時改。 | Vanilla 會忽略這項；其他模型範圍越大，trial 差異越大。 |
+| `Maximum dropout` | dropout 上限。 | 非單層模型過擬合時可提高搜尋上限。 | 單層 trial 會使用 0.0；太高可能讓所有 trial 欠擬合。 |
 | `Minimum/Maximum learning rate` | learning rate 搜尋範圍。 | loss 不穩或太慢時調整。 | 範圍太寬會浪費 trial。 |
 | `Trial epoch cap` | 每個 trial 最多訓練幾輪。 | 想快速找方向時降低；正式調參時提高。 | 太低可能低估慢熱模型。 |
 
@@ -777,6 +780,7 @@ runs/<timestamp>_<run_name>/
   schema.json
   preprocessing.json
   splits.json
+  split_config.json
   scaler.json
   metrics.csv
   train.log

@@ -51,7 +51,7 @@ def predict_file(
     ready = apply_missing_strategy(sorted_df, schema, manifest.preprocessing)
     scaler = JsonScaler.from_dict(read_json(manifest.run_dir / "scaler.json"))
     scaled = scaler.transform_frame(ready)
-    x_values, target_times = make_inference_windows(scaled, schema)
+    x_values, target_times, target_groups = make_inference_windows(scaled, schema)
     checkpoint_path = manifest.best_checkpoint or manifest.last_checkpoint
     if not checkpoint_path:
         raise ValueError("Manifest does not reference a checkpoint.")
@@ -74,6 +74,8 @@ def predict_file(
         scaled_predictions, schema.target_columns, schema.forecast_horizon
     )
     output: dict[str, object] = {"target_time": target_times}
+    if schema.group_column and target_groups is not None:
+        output[schema.group_column] = target_groups
     shaped = predictions.reshape(len(predictions), schema.forecast_horizon, len(schema.target_columns))
     for horizon_index in range(schema.forecast_horizon):
         for target_index, target_name in enumerate(schema.target_columns):

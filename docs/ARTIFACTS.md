@@ -9,6 +9,7 @@ runs/<timestamp>_<run_name>/
   schema.json
   preprocessing.json
   splits.json
+  split_config.json
   metrics.csv
   train.log
   checkpoints/
@@ -32,5 +33,8 @@ runs/<timestamp>_<run_name>/
 - Best epoch and selected checkpoint.
 - Validation/test metrics and baseline comparison.
 - Python and package versions.
+
+`splits.json` records the concrete train/validation/test time windows used for the run.
+`split_config.json` records the ratio/window settings that produced those windows.
 
 The manifest is the source of truth for inference compatibility checks.

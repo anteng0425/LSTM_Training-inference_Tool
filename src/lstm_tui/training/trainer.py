@@ -23,7 +23,7 @@ from lstm_tui.data.preprocessing import (
 from lstm_tui.data.splits import build_splits, describe_split_windows, sort_by_time
 from lstm_tui.data.windowing import TimeSeriesWindowDataset, make_supervised_windows
 from lstm_tui.models.baselines import baseline_predictions_from_frame
-from lstm_tui.models.lstm import build_lstm_model
+from lstm_tui.models.lstm import build_lstm_model, normalize_model_config
 from lstm_tui.storage.artifacts import (
     append_log,
     create_run_dir,
@@ -121,11 +121,14 @@ def _append_metrics(path: Path, epoch: int, train_loss: float, val_loss: float) 
 
 def _prediction_frame(
     times: list[str],
+    groups: list[str] | None,
     y_true: np.ndarray,
     y_pred: np.ndarray,
     schema: DataSchema,
 ) -> pd.DataFrame:
     data: dict[str, object] = {"target_time": times}
+    if schema.group_column and groups is not None:
+        data[schema.group_column] = groups
     true = y_true.reshape(len(y_true), schema.forecast_horizon, len(schema.target_columns))
     pred = y_pred.reshape(len(y_pred), schema.forecast_horizon, len(schema.target_columns))
     for horizon_index in range(schema.forecast_horizon):
@@ -174,6 +177,7 @@ def run_training(
     pause_event: threading.Event | None = None,
 ) -> TrainingRunResult:
     set_global_seed(train_config.seed)
+    model_config = normalize_model_config(model_config)
     run_dir = create_run_dir(train_config.run_name, base_run_dir)
     log_path = run_dir / "train.log"
     metrics_path = run_dir / "metrics.csv"
@@ -356,7 +360,11 @@ def run_training(
         )
         test_metrics = regression_metrics(raw_test_true, raw_test_pred)
         test_predictions = _prediction_frame(
-            test_windows.target_times, raw_test_true, raw_test_pred, schema
+            test_windows.target_times,
+            test_windows.target_groups,
+            raw_test_true,
+            raw_test_pred,
+            schema,
         )
         test_predictions.to_csv(run_dir / "outputs" / "test_predictions.csv", index=False)
 

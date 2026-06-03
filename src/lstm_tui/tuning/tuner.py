@@ -5,6 +5,7 @@ from pathlib import Path
 
 import optuna
 
+from lstm_tui.models.lstm import normalize_model_config
 from lstm_tui.storage.artifacts import create_run_dir, write_json
 from lstm_tui.training.trainer import run_training
 from lstm_tui.types import (
@@ -37,6 +38,7 @@ def run_tuning(
     event_sink: queue.Queue[TrainingEvent] | None = None,
     base_run_dir: Path | None = None,
 ) -> dict[str, object]:
+    base_model_config = normalize_model_config(model_config)
     tuning_dir = create_run_dir(tuning_config.study_name, base_run_dir)
     storage_url = f"sqlite:///{(tuning_dir / 'study.sqlite').as_posix()}"
     study = optuna.create_study(
@@ -48,16 +50,23 @@ def run_tuning(
     )
 
     def objective(trial: optuna.Trial) -> float:
-        trial_model = model_config.model_copy(
-            update={
-                "hidden_size": trial.suggest_categorical(
-                    "hidden_size", tuning_config.hidden_sizes
-                ),
-                "num_layers": trial.suggest_int(
-                    "num_layers", tuning_config.min_layers, tuning_config.max_layers
-                ),
-                "dropout": trial.suggest_float("dropout", 0.0, tuning_config.max_dropout),
-            }
+        model_updates: dict[str, object] = {
+            "hidden_size": trial.suggest_categorical(
+                "hidden_size", tuning_config.hidden_sizes
+            )
+        }
+        if base_model_config.kind != "vanilla_lstm":
+            min_layers = 2 if base_model_config.kind == "stacked_lstm" else tuning_config.min_layers
+            max_layers = max(min_layers, tuning_config.max_layers)
+            sampled_layers = trial.suggest_int("num_layers", min_layers, max_layers)
+            model_updates["num_layers"] = sampled_layers
+            model_updates["dropout"] = (
+                trial.suggest_float("dropout", 0.0, tuning_config.max_dropout)
+                if sampled_layers > 1
+                else 0.0
+            )
+        trial_model = normalize_model_config(
+            base_model_config.model_copy(update=model_updates)
         )
         trial_train = train_config.model_copy(
             update={

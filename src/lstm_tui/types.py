@@ -82,6 +82,11 @@ class ModelConfig(BaseModel):
 
     @model_validator(mode="after")
     def normalize_kind(self) -> ModelConfig:
+        if self.kind == "vanilla_lstm":
+            self.num_layers = 1
+            self.bidirectional = False
+        if self.kind == "seq2seq_lstm":
+            self.bidirectional = False
         if self.kind == "stacked_lstm" and self.num_layers < 2:
             self.num_layers = 2
         if self.kind == "bilstm":

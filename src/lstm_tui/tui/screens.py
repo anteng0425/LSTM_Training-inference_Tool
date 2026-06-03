@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, ScrollableContainer, Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import (
     Button,
@@ -25,6 +25,8 @@ from lstm_tui.inference.predictor import predict_file
 from lstm_tui.storage.artifacts import read_manifest
 from lstm_tui.storage.experiments import ExperimentIndex
 from lstm_tui.training.trainer import run_training
+from lstm_tui.tui.architecture import model_architecture_renderable
+from lstm_tui.tui.architecture import model_label as _model_label
 from lstm_tui.tui.state import PlatformState
 from lstm_tui.tui.widgets import AsciiLogo
 from lstm_tui.tuning.tuner import run_tuning
@@ -44,6 +46,10 @@ from lstm_tui.types import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 EXAMPLE_DATA = PROJECT_ROOT / "examples" / "synthetic_series.csv"
+DATA_PREVIEW_MAX_ROWS = 500
+TARGET_NAME_HINTS = ("target", "close", "closep", "y", "value", "price")
+TIME_NAME_HINTS = ("timestamp", "datetime", "date", "time", "ds")
+GROUP_NAME_HINTS = ("symbol", "ticker", "stock", "code", "entity", "id")
 
 
 def _state(screen: Screen[Any]) -> PlatformState:
@@ -65,12 +71,89 @@ def _resolve_project_path(value: str | Path) -> Path:
     return path.resolve()
 
 
+def _short_cell(value: Any, max_width: int = 22) -> str:
+    text = "" if value is None else str(value)
+    return text if len(text) <= max_width else f"{text[: max_width - 1]}..."
+
+
+def _column_names(profile: dict[str, Any]) -> list[str]:
+    return [str(column["name"]) for column in profile.get("column_profiles", [])]
+
+
+def _numeric_columns(profile: dict[str, Any], *, require_variation: bool = False) -> list[str]:
+    columns = []
+    for column in profile.get("column_profiles", []):
+        if not column.get("numeric"):
+            continue
+        if require_variation and int(column.get("unique", 0)) <= 1:
+            continue
+        columns.append(str(column["name"]))
+    return columns
+
+
+def _name_score(column: str, hints: tuple[str, ...]) -> int | None:
+    normalized = column.strip().lower().replace("_", "").replace("-", "")
+    for index, hint in enumerate(hints):
+        compact_hint = hint.replace("_", "").replace("-", "")
+        if normalized == compact_hint:
+            return index
+        if compact_hint in normalized:
+            return index + len(hints)
+    return None
+
+
+def _pick_by_name(columns: list[str], hints: tuple[str, ...]) -> str | None:
+    scored = [(_name_score(column, hints), column) for column in columns]
+    matches = [(score, column) for score, column in scored if score is not None]
+    if not matches:
+        return None
+    return min(matches, key=lambda item: (item[0], columns.index(item[1])))[1]
+
+
+def _schema_defaults(state: PlatformState) -> dict[str, str]:
+    profile = state.data_profile
+    columns = _column_names(profile)
+    numeric = _numeric_columns(profile, require_variation=True)
+    time_column = _pick_by_name(columns, TIME_NAME_HINTS) or (columns[0] if columns else "timestamp")
+    group_candidates = [column for column in columns if column != time_column]
+    group_column = _pick_by_name(group_candidates, GROUP_NAME_HINTS) or ""
+    target_candidates = [column for column in numeric if column != time_column and column != group_column]
+    target_column = _pick_by_name(target_candidates, TARGET_NAME_HINTS) or (
+        target_candidates[-1] if target_candidates else "target"
+    )
+    feature_columns = [
+        column
+        for column in numeric
+        if column not in {time_column, group_column, target_column}
+    ]
+    return {
+        "time_column": time_column,
+        "group_column": group_column,
+        "feature_columns": ",".join(feature_columns) if feature_columns else "signal,trend,seasonal",
+        "target_columns": target_column,
+    }
+
+
 def _form_row(label: str, help_text: str, control: Input | Select) -> ComposeResult:
     with Horizontal(classes="form-row"):
         with Vertical(classes="form-copy"):
             yield Static(label, classes="field-label")
             yield Static(help_text, classes="field-help")
         yield control
+
+
+def _data_path_row() -> ComposeResult:
+    with Horizontal(classes="form-row"):
+        with Vertical(classes="form-copy"):
+            yield Static("Data file path", classes="field-label")
+            yield Static("CSV, XLSX, or Parquet. Example data is prefilled.", classes="field-help")
+        with Horizontal(classes="path-control"):
+            yield Input(
+                value=str(EXAMPLE_DATA),
+                placeholder="Path to CSV, XLSX, or Parquet",
+                id="data_path",
+            )
+            yield Button("Clear", id="clear_data_path", classes="clear-button")
 
 
 def _primary_action(label: str, button_id: str) -> ComposeResult:
@@ -140,36 +223,49 @@ class DataLabScreen(BaseScreen):
         with Vertical(classes="workspace"):
             yield Static("Data Lab", classes="title")
             yield Static("Step 1: confirm the data file path, then press Load Data File.", classes="muted")
-            yield from _form_row(
-                "Data file path",
-                "CSV, XLSX, or Parquet. Example data is prefilled.",
-                Input(
-                    value=str(EXAMPLE_DATA),
-                    placeholder="Path to CSV, XLSX, or Parquet",
-                    id="data_path",
-                ),
-            )
+            yield from _data_path_row()
             yield from _primary_action("Load Data File", "load_data")
-            yield Static("Column profile", classes="muted")
-            yield DataTable(id="profile_table")
+            with Horizontal(classes="data-lab-grid"):
+                with Vertical(classes="data-panel profile-panel"):
+                    yield Static("Column profile", classes="panel-title")
+                    yield Static("Types, missing values, uniqueness, and numeric readiness.", classes="panel-help")
+                    yield DataTable(id="profile_table")
+                with Vertical(classes="data-panel preview-panel"):
+                    yield Static("Data preview", classes="panel-title")
+                    yield Static("Load a file to browse preview rows.", id="preview_help", classes="panel-help")
+                    yield DataTable(id="preview_table")
             yield Static(id="data_status", classes="section")
         yield Footer()
 
     def on_mount(self) -> None:
         table = self.query_one("#profile_table", DataTable)
         table.add_columns("column", "dtype", "missing", "unique", "numeric")
+        preview = self.query_one("#preview_table", DataTable)
+        preview.add_column("Load a data file to preview rows")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         super().on_button_pressed(event)
+        if event.button.id == "clear_data_path":
+            data_path = self.query_one("#data_path", Input)
+            data_path.value = ""
+            data_path.focus()
+            self.query_one("#data_status", Static).update(
+                "Path cleared. Paste a new data file path, then load."
+            )
+            return
         if event.button.id != "load_data":
             return
         path = _resolve_project_path(self.query_one("#data_path", Input).value)
         try:
             df = load_table(path)
-            profile = profile_dataframe(df)
+            profile = profile_dataframe(df, max_preview_rows=DATA_PREVIEW_MAX_ROWS)
             state = _state(self)
             state.data_path = path
             state.data_profile = profile
+            state.data_preview_columns = [str(column) for column in df.columns]
+            state.data_preview_rows = list(profile["preview"])
+            if state.schema and state.schema.source_path.resolve() != path:
+                state.schema = None
             table = self.query_one("#profile_table", DataTable)
             table.clear()
             for column in profile["column_profiles"]:
@@ -180,8 +276,18 @@ class DataLabScreen(BaseScreen):
                     str(column["unique"]),
                     "yes" if column["numeric"] else "no",
                 )
+            preview = self.query_one("#preview_table", DataTable)
+            preview.clear(columns=True)
+            preview.add_columns(*state.data_preview_columns)
+            for row in state.data_preview_rows:
+                preview.add_row(*[_short_cell(row.get(column)) for column in state.data_preview_columns])
+            preview_count = len(state.data_preview_rows)
+            self.query_one("#preview_help", Static).update(
+                f"Showing first {preview_count} of {profile['rows']} rows before preprocessing."
+            )
             self.query_one("#data_status", Static).update(
-                f"Loaded {profile['rows']} rows x {profile['columns']} columns."
+                f"Loaded {profile['rows']} rows x {profile['columns']} columns. "
+                f"Previewing {preview_count} rows."
             )
         except Exception as exc:
             self.query_one("#data_status", Static).update(f"Load failed: {exc}")
@@ -190,9 +296,11 @@ class DataLabScreen(BaseScreen):
 class SchemaDesignerScreen(BaseScreen):
     def compose(self) -> ComposeResult:
         state = _state(self)
-        path = str(state.data_path or EXAMPLE_DATA)
+        schema = state.schema
+        defaults = _schema_defaults(state)
+        path = str(schema.source_path if schema else state.data_path or EXAMPLE_DATA)
         yield Header(show_clock=True)
-        with VerticalScroll(classes="workspace"):
+        with VerticalScroll(classes="workspace form-workspace"):
             yield Static("Schema Designer", classes="title")
             yield Static(
                 "Step 2: choose time, feature, and target columns. Comma-separate multiple feature columns.",
@@ -206,36 +314,89 @@ class SchemaDesignerScreen(BaseScreen):
             yield from _form_row(
                 "Time column",
                 "Sort key for time order, such as timestamp or date.",
-                Input(value="timestamp", id="time_column", placeholder="Time column"),
+                Input(
+                    value=schema.time_column if schema else defaults["time_column"],
+                    id="time_column",
+                    placeholder="Time column",
+                ),
             )
             yield from _form_row(
                 "Group/entity column",
                 "Optional entity id. Leave blank for one series.",
-                Input(value="", id="group_column", placeholder="Optional group/entity column"),
+                Input(
+                    value=schema.group_column or "" if schema else defaults["group_column"],
+                    id="group_column",
+                    placeholder="Optional group/entity column",
+                ),
             )
             yield from _form_row(
                 "Feature columns",
                 "Inputs the model can see. Use commas for many.",
-                Input(value="signal,trend,seasonal", id="feature_columns", placeholder="Feature columns"),
+                Input(
+                    value=",".join(schema.feature_columns) if schema else defaults["feature_columns"],
+                    id="feature_columns",
+                    placeholder="Feature columns",
+                ),
             )
             yield from _form_row(
                 "Target columns",
                 "Column or columns to forecast. Comma-separated.",
-                Input(value="target", id="target_columns", placeholder="Target columns"),
+                Input(
+                    value=",".join(schema.target_columns) if schema else defaults["target_columns"],
+                    id="target_columns",
+                    placeholder="Target columns",
+                ),
             )
             yield from _form_row(
                 "Input window",
                 "Past rows per sample. 8 means previous 8 steps.",
-                Input(value="8", id="input_window", placeholder="Input window"),
+                Input(
+                    value=str(schema.input_window) if schema else "8",
+                    id="input_window",
+                    placeholder="Input window",
+                ),
             )
             yield from _form_row(
                 "Forecast horizon",
                 "Future steps to predict. 1 means next step.",
-                Input(value="1", id="forecast_horizon", placeholder="Forecast horizon"),
+                Input(
+                    value=str(schema.forecast_horizon) if schema else "1",
+                    id="forecast_horizon",
+                    placeholder="Forecast horizon",
+                ),
             )
             yield from _primary_action("Save Schema", "save_schema")
             yield Static(id="schema_status", classes="section")
         yield Footer()
+
+    def on_show(self) -> None:
+        self.refresh_from_state()
+
+    def refresh_from_state(self) -> None:
+        state = _state(self)
+        schema = state.schema
+        source_path = schema.source_path if schema else state.data_path
+        if not source_path:
+            return
+        current_source = self.query_one("#schema_source", Input).value.strip()
+        resolved_current = _resolve_project_path(current_source) if current_source else None
+        if resolved_current == source_path.resolve():
+            return
+        defaults = _schema_defaults(state)
+        self.query_one("#schema_source", Input).value = str(source_path)
+        self.query_one("#time_column", Input).value = schema.time_column if schema else defaults["time_column"]
+        self.query_one("#group_column", Input).value = (
+            schema.group_column or "" if schema else defaults["group_column"]
+        )
+        self.query_one("#feature_columns", Input).value = (
+            ",".join(schema.feature_columns) if schema else defaults["feature_columns"]
+        )
+        self.query_one("#target_columns", Input).value = (
+            ",".join(schema.target_columns) if schema else defaults["target_columns"]
+        )
+        if schema:
+            self.query_one("#input_window", Input).value = str(schema.input_window)
+            self.query_one("#forecast_horizon", Input).value = str(schema.forecast_horizon)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         super().on_button_pressed(event)
@@ -263,7 +424,7 @@ class SchemaDesignerScreen(BaseScreen):
 class PreprocessScreen(BaseScreen):
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
-        with VerticalScroll(classes="workspace"):
+        with VerticalScroll(classes="workspace form-workspace"):
             yield Static("Preprocess Studio", classes="title")
             yield Static("Step 3: choose missing-value handling and scaling. Defaults are safe for the example data.", classes="muted")
             yield from _form_row(
@@ -305,7 +466,7 @@ class PreprocessScreen(BaseScreen):
 class SplitScreen(BaseScreen):
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
-        with VerticalScroll(classes="workspace"):
+        with VerticalScroll(classes="workspace form-workspace"):
             yield Static("Split & Backtest", classes="title")
             yield Static("Step 4: keep holdout defaults for a first run, or choose rolling for walk-forward validation.", classes="muted")
             yield from _form_row(
@@ -355,85 +516,180 @@ class SplitScreen(BaseScreen):
 
 
 class ModelForgeScreen(BaseScreen):
+    MODEL_INPUT_IDS = {
+        "hidden_size",
+        "num_layers",
+        "dropout",
+        "epochs",
+        "batch_size",
+        "learning_rate",
+        "run_name",
+    }
+
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
-        with VerticalScroll(classes="workspace"):
+        with Vertical(classes="workspace"):
             yield Static("Model Forge", classes="title")
-            yield Static("Step 5: choose model and training parameters. For first validation, set epochs to 2.", classes="muted")
-            yield from _form_row(
-                "Model kind",
-                "LSTM architecture. Vanilla is safest first.",
-                Select(
-                    [
-                        ("Vanilla LSTM", "vanilla_lstm"),
-                        ("Stacked LSTM", "stacked_lstm"),
-                        ("Bidirectional LSTM", "bilstm"),
-                        ("Seq2Seq LSTM", "seq2seq_lstm"),
-                    ],
-                    value="vanilla_lstm",
-                    id="model_kind",
-                ),
+            yield Static(
+                "Step 5: choose model and training parameters. Changes are applied immediately.",
+                classes="muted",
             )
-            yield from _form_row(
-                "Hidden size",
-                "LSTM capacity. Larger can learn more, slower.",
-                Input(value="64", id="hidden_size", placeholder="Hidden size"),
-            )
-            yield from _form_row(
-                "Layers",
-                "Recurrent layers. Start with 1.",
-                Input(value="1", id="num_layers", placeholder="Layers"),
-            )
-            yield from _form_row(
-                "Dropout",
-                "Regularization. Try 0.1-0.3 for deeper models.",
-                Input(value="0.0", id="dropout", placeholder="Dropout"),
-            )
-            yield from _form_row(
-                "Epochs",
-                "Training passes. Use 2 for smoke testing.",
-                Input(value="20", id="epochs", placeholder="Epochs"),
-            )
-            yield from _form_row(
-                "Batch size",
-                "Windows per optimizer step.",
-                Input(value="32", id="batch_size", placeholder="Batch size"),
-            )
-            yield from _form_row(
-                "Learning rate",
-                "Optimizer step size. 0.001 is a good start.",
-                Input(value="0.001", id="learning_rate", placeholder="Learning rate"),
-            )
-            yield from _form_row(
-                "Run name",
-                "Name used in the run artifact folder.",
-                Input(value="lstm_run", id="run_name", placeholder="Run name"),
-            )
-            yield from _primary_action("Save Model & Training", "save_model")
-            yield Static(id="model_status", classes="section")
+            yield Static(id="model_status", classes="section model-status")
+            with Horizontal(classes="model-forge-layout"):
+                with VerticalScroll(classes="model-config-panel"):
+                    yield from _form_row(
+                        "Model kind",
+                        "Vanilla is single-layer; choose others for deeper flows.",
+                        Select(
+                            [
+                                ("Vanilla LSTM", "vanilla_lstm"),
+                                ("Stacked LSTM", "stacked_lstm"),
+                                ("BiLSTM", "bilstm"),
+                                ("Seq2Seq LSTM", "seq2seq_lstm"),
+                            ],
+                            value="vanilla_lstm",
+                            id="model_kind",
+                        ),
+                    )
+                    yield from _form_row(
+                        "Hidden size",
+                        "LSTM capacity. Larger can learn more, slower.",
+                        Input(value="64", id="hidden_size", placeholder="Hidden size"),
+                    )
+                    yield from _form_row(
+                        "Layers",
+                        "Vanilla stays 1; use Stacked for depth.",
+                        Input(value="1", id="num_layers", placeholder="Layers"),
+                    )
+                    yield from _form_row(
+                        "Dropout",
+                        "Regularization for multi-layer models.",
+                        Input(value="0.0", id="dropout", placeholder="Dropout"),
+                    )
+                    yield from _form_row(
+                        "Epochs",
+                        "Training passes. Use 2 for smoke testing.",
+                        Input(value="20", id="epochs", placeholder="Epochs"),
+                    )
+                    yield from _form_row(
+                        "Batch size",
+                        "Windows per optimizer step.",
+                        Input(value="32", id="batch_size", placeholder="Batch size"),
+                    )
+                    yield from _form_row(
+                        "Learning rate",
+                        "Optimizer step size. 0.001 is a good start.",
+                        Input(value="0.001", id="learning_rate", placeholder="Learning rate"),
+                    )
+                    yield from _form_row(
+                        "Run name",
+                        "Name used in the run artifact folder.",
+                        Input(value="lstm_run", id="run_name", placeholder="Run name"),
+                    )
+                with Vertical(classes="architecture-panel section"):
+                    yield Static("Architecture Preview", classes="panel-title")
+                    yield Static(
+                        "Rendered from the currently applied model settings.",
+                        classes="panel-help",
+                    )
+                    with ScrollableContainer(classes="architecture-scroll"):
+                        yield Static(id="architecture_diagram", classes="architecture-diagram")
         yield Footer()
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        super().on_button_pressed(event)
-        if event.button.id != "save_model":
+    def on_mount(self) -> None:
+        self._syncing_model_fields = False
+        self.apply_model_settings()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if getattr(self, "_syncing_model_fields", False):
             return
+        if event.input.id in self.MODEL_INPUT_IDS:
+            self.apply_model_settings()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "model_kind":
+            self.apply_model_settings()
+
+    def _preview_model_config(self) -> ModelConfig:
         try:
-            state = _state(self)
-            state.model = ModelConfig(
+            return ModelConfig(
                 kind=cast(ModelKind, str(self.query_one("#model_kind", Select).value)),
                 hidden_size=int(self.query_one("#hidden_size", Input).value),
                 num_layers=int(self.query_one("#num_layers", Input).value),
                 dropout=float(self.query_one("#dropout", Input).value),
             )
-            state.training = TrainConfig(
-                run_name=self.query_one("#run_name", Input).value.strip() or "lstm_run",
-                epochs=int(self.query_one("#epochs", Input).value),
-                batch_size=int(self.query_one("#batch_size", Input).value),
-                learning_rate=float(self.query_one("#learning_rate", Input).value),
+        except Exception:
+            return _state(self).model
+
+    def _preview_train_config(self) -> TrainConfig:
+        try:
+            current = _state(self).training
+            return current.model_copy(
+                update={
+                    "epochs": int(self.query_one("#epochs", Input).value),
+                    "batch_size": int(self.query_one("#batch_size", Input).value),
+                    "learning_rate": float(self.query_one("#learning_rate", Input).value),
+                }
             )
-            self.query_one("#model_status", Static).update("Model and training config saved.")
+        except Exception:
+            return _state(self).training
+
+    def _sync_normalized_model_fields(self, model: ModelConfig, training: TrainConfig) -> None:
+        self._syncing_model_fields = True
+        try:
+            self.query_one("#num_layers", Input).value = str(model.num_layers)
+            self.query_one("#dropout", Input).value = f"{model.dropout:g}"
+            self.query_one("#run_name", Input).value = training.run_name
+        finally:
+            self._syncing_model_fields = False
+
+    def apply_model_settings(self) -> bool:
+        status = self.query_one("#model_status", Static)
+        try:
+            state = _state(self)
+            model = ModelConfig(
+                kind=cast(ModelKind, str(self.query_one("#model_kind", Select).value)),
+                hidden_size=int(self.query_one("#hidden_size", Input).value),
+                num_layers=int(self.query_one("#num_layers", Input).value),
+                dropout=float(self.query_one("#dropout", Input).value),
+            )
+            training = state.training.model_copy(
+                update={
+                    "run_name": self.query_one("#run_name", Input).value.strip() or "lstm_run",
+                    "epochs": int(self.query_one("#epochs", Input).value),
+                    "batch_size": int(self.query_one("#batch_size", Input).value),
+                    "learning_rate": float(self.query_one("#learning_rate", Input).value),
+                }
+            )
+            state.model = model
+            state.training = training
+            self._sync_normalized_model_fields(model, training)
+            self.update_architecture_preview(model, training)
+            status.update(
+                f"Auto-applied: {_model_label(model.kind)} | hidden={model.hidden_size} | "
+                f"layers={model.num_layers} | epochs={training.epochs} | batch={training.batch_size} | "
+                f"lr={training.learning_rate:g}"
+            )
+            return True
         except Exception as exc:
-            self.query_one("#model_status", Static).update(f"Model config error: {exc}")
+            self.update_architecture_preview()
+            status.update(f"Model settings not applied: {exc}")
+            return False
+
+    def update_architecture_preview(
+        self,
+        model: ModelConfig | None = None,
+        training: TrainConfig | None = None,
+    ) -> None:
+        diagram = model_architecture_renderable(
+            _state(self).schema,
+            model or self._preview_model_config(),
+            training or self._preview_train_config(),
+        )
+        self.query_one("#architecture_diagram", Static).update(diagram)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        super().on_button_pressed(event)
 
 
 class TrainingMonitorScreen(BaseScreen):
@@ -513,7 +769,9 @@ class TrainingMonitorScreen(BaseScreen):
             except queue.Empty:
                 break
             log.write(f"[{event.event_type}] {event.message}")
-            if event.epoch and event.total_epochs:
+            if event.event_type == "finished":
+                progress.update(progress=100, total=100)
+            elif event.epoch and event.total_epochs:
                 progress.update(progress=int(event.epoch / event.total_epochs * 100), total=100)
             if event.metrics:
                 metrics.update(" | ".join(f"{key}: {value:.6f}" for key, value in event.metrics.items()))
@@ -558,7 +816,7 @@ class EvaluationScreen(BaseScreen):
 class InferenceScreen(BaseScreen):
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
-        with VerticalScroll(classes="workspace"):
+        with VerticalScroll(classes="workspace form-workspace"):
             yield Static("Inference Console", classes="title")
             yield Static("Step 8: leave manifest blank to use the last run, choose data, then export predictions.", classes="muted")
             yield from _form_row(
@@ -606,7 +864,7 @@ class InferenceScreen(BaseScreen):
 class TuningLabScreen(BaseScreen):
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
-        with VerticalScroll(classes="workspace"):
+        with VerticalScroll(classes="workspace form-workspace"):
             yield Static("Tuning Lab", classes="title")
             yield Static("Optional: run Optuna trials after the basic training flow works.", classes="muted")
             yield from _form_row(
@@ -626,17 +884,17 @@ class TuningLabScreen(BaseScreen):
             )
             yield from _form_row(
                 "Minimum layers",
-                "Smallest LSTM layer count.",
+                "Smallest layer count for non-Vanilla models.",
                 Input(value="1", id="tune_min_layers", placeholder="Minimum layers"),
             )
             yield from _form_row(
                 "Maximum layers",
-                "Largest LSTM layer count.",
+                "Largest layer count for non-Vanilla models.",
                 Input(value="3", id="tune_max_layers", placeholder="Maximum layers"),
             )
             yield from _form_row(
                 "Maximum dropout",
-                "Upper bound for sampled dropout.",
+                "Upper bound; single-layer trials use 0.0.",
                 Input(value="0.35", id="tune_max_dropout", placeholder="Maximum dropout"),
             )
             yield from _form_row(

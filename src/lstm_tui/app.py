@@ -37,6 +37,7 @@ class LSTMTuiApp(App[None]):
     }
 
     .workspace {
+        width: 100%;
         height: 1fr;
         padding: 0 1;
     }
@@ -93,13 +94,107 @@ class LSTMTuiApp(App[None]):
         color: #8fafb4;
     }
 
+    .data-lab-grid {
+        width: 100%;
+        height: 1fr;
+        margin: 1 0 1 0;
+    }
+
+    .data-panel {
+        height: 1fr;
+    }
+
+    .profile-panel {
+        width: 52;
+        margin: 0 1 0 0;
+    }
+
+    .preview-panel {
+        width: 1fr;
+    }
+
+    .panel-title {
+        color: #75f0ff;
+        text-style: bold;
+        height: 1;
+    }
+
+    .panel-help {
+        color: #8fafb4;
+        height: 1;
+    }
+
+    .model-forge-layout {
+        width: 100%;
+        height: 1fr;
+    }
+
+    .model-config-panel {
+        width: 42;
+        height: 1fr;
+        margin: 0 1 0 0;
+    }
+
+    .architecture-panel {
+        width: 1fr;
+        height: 1fr;
+    }
+
+    .architecture-diagram {
+        width: 156;
+        height: 33;
+        color: #d8f3f5;
+        background: #050b0d;
+        padding: 0;
+    }
+
+    .architecture-scroll {
+        height: 1fr;
+        overflow-x: scroll;
+        overflow-y: scroll;
+        scrollbar-size: 1 1;
+        scrollbar-gutter: stable;
+    }
+
+    .model-status {
+        height: 3;
+        margin: 0 0 1 0;
+    }
+
     .form-row {
         height: 3;
         margin: 0 0 1 0;
     }
 
+    .form-workspace {
+        align-horizontal: center;
+    }
+
+    .form-workspace .form-row {
+        width: 180;
+    }
+
+    .form-workspace .form-copy {
+        width: 58;
+    }
+
+    .form-workspace .action-row {
+        width: 180;
+        margin: 0 0 1 0;
+        align: center middle;
+    }
+
+    .form-workspace .section {
+        width: 180;
+    }
+
+    .form-workspace RichLog {
+        width: 180;
+        height: 1fr;
+    }
+
     .form-copy {
-        width: 36;
+        width: 20;
         height: 3;
         padding: 0 1 0 0;
     }
@@ -129,6 +224,24 @@ class LSTMTuiApp(App[None]):
         text-align: center;
     }
 
+    .path-control {
+        width: 1fr;
+        height: 3;
+    }
+
+    .path-control Input {
+        width: 1fr;
+    }
+
+    .clear-button {
+        width: 10;
+        min-width: 8;
+        height: 3;
+        margin: 0 0 0 1;
+        content-align: center middle;
+        text-align: center;
+    }
+
     Button {
         margin: 0 1 0 0;
         min-width: 12;
@@ -144,8 +257,11 @@ class LSTMTuiApp(App[None]):
     }
 
     DataTable {
+        width: 100%;
         height: 1fr;
         border: solid #1f4f56;
+        scrollbar-size: 1 1;
+        scrollbar-gutter: stable;
     }
 
     RichLog {
@@ -155,7 +271,12 @@ class LSTMTuiApp(App[None]):
     }
 
     ProgressBar {
+        width: 100%;
         margin: 1 0;
+    }
+
+    #train_progress Bar {
+        width: 1fr;
     }
     """
     BINDINGS = [
@@ -191,6 +312,16 @@ class LSTMTuiApp(App[None]):
     def __init__(self) -> None:
         super().__init__()
         self.platform_state = PlatformState()
+
+    def switch_mode(self, mode: str):
+        mount = super().switch_mode(mode)
+        self.call_after_refresh(self.refresh_active_screen)
+        return mount
+
+    def refresh_active_screen(self) -> None:
+        refresher = getattr(self.screen, "refresh_from_state", None)
+        if callable(refresher):
+            refresher()
 
     def on_mount(self) -> None:
         self.switch_mode("dashboard")

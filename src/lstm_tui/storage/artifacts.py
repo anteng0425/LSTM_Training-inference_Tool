@@ -73,7 +73,7 @@ def write_training_configs(manifest: ExperimentManifest) -> None:
     )
     write_json(manifest.run_dir / "schema.json", manifest.data_schema.model_dump(mode="json"))
     write_json(manifest.run_dir / "preprocessing.json", manifest.preprocessing.model_dump(mode="json"))
-    write_json(manifest.run_dir / "splits.json", manifest.split.model_dump(mode="json"))
+    write_json(manifest.run_dir / "split_config.json", manifest.split.model_dump(mode="json"))
 
 
 def package_versions() -> dict[str, str]:
